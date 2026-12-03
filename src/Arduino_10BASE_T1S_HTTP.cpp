@@ -251,6 +251,7 @@ void Arduino_10BASE_T1S_HTTP::handleRequest(struct tcp_pcb *tpcb, ConnState *sta
     case 404: status_text = "Not Found";             break;
     case 405: status_text = "Method Not Allowed";    break;
     case 413: status_text = "Payload Too Large";     break;
+    case 429: status_text = "Too Many Requests";     break;
     case 500: status_text = "Internal Server Error"; break;
     case 503: status_text = "Service Unavailable";   break;
     default:  status_text = "OK";                    break;
