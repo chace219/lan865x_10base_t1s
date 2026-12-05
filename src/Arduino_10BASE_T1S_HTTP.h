@@ -241,6 +241,7 @@ private:
     bool     upload_started;
     uint32_t content_length;
     uint32_t body_received;
+    uint32_t poll_received;   /* body_received at the last poll, to spot a stalled upload */
     UploadHandler upload_handler;
     /* Outgoing-response state: bodies larger than tcp_sndbuf() are queued in
      * chunks across successive onSent() callbacks (see pumpTx). */
@@ -279,6 +280,9 @@ private:
   /* Queue as much of state->tx_body as tcp_sndbuf() allows; resumed by onSent. */
   static void  pumpTx(struct tcp_pcb* tpcb, ConnState* state);
   static void  closeConn(struct tcp_pcb* tpcb, ConnState* state);
+  static bool  uploadUnfinished(const ConnState* state);
+  /* Tell the upload handler an unfinished upload is over, or it waits for an END that never comes. */
+  static void  abortUpload(ConnState* state);
 
   /* ------------------------------------------------------------------ */
   /* lwIP raw-TCP callbacks (must be static)                              */
