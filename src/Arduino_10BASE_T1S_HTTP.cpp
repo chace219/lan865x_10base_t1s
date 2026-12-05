@@ -30,6 +30,10 @@
  * connection's data back until this is null again. */
 static const void *s_tx_owner = nullptr; /* a ConnState*, which is private to the class */
 
+/* The connection whose upload the handler is taking.  Upload handlers keep one global state, so a
+ * second upload at the same time (or one from an unauthorised client) must never reach them. */
+static const void *s_upload_owner = nullptr;
+
 /** Safely find the first occurrence of needle in the first haystack_len bytes. */
 static const char * mem_find(const char *haystack, uint16_t haystack_len,
                              const char *needle,   uint16_t needle_len)
@@ -367,6 +371,7 @@ void Arduino_10BASE_T1S_HTTP::closeConn(struct tcp_pcb *tpcb, ConnState *state)
   tcp_poll(tpcb, nullptr, 0);
   abortUpload(state);
   if (state == s_tx_owner) s_tx_owner = nullptr;
+  if (state == s_upload_owner) s_upload_owner = nullptr;
   if (state) delete state;
   tcp_close(tpcb);
 }
@@ -637,7 +642,16 @@ err_t Arduino_10BASE_T1S_HTTP::onRecv(void *arg,
     state->upload_handler = state->server->findUploadHandler(state->path);
     state->upload_mode = (strcmp(state->method, "POST") == 0) && (state->upload_handler != nullptr);
 
+    if (state->upload_mode && s_upload_owner != nullptr) {
+      /* The body that follows is read and dropped by the non-upload path. */
+      state->upload_mode = false;
+      sendResponse(tpcb, state, 503, "Service Unavailable",
+                   "{\"ok\":false,\"error\":\"another upload is in progress\"}", "application/json");
+      return ERR_OK;
+    }
+
     if (state->upload_mode) {
+      s_upload_owner = state;
       Arduino_10BASE_T1S_HTTP::UploadInfo info;
       info.status = UPLOAD_START;
       info.buf = nullptr;
@@ -722,6 +736,7 @@ void Arduino_10BASE_T1S_HTTP::onError(void *arg, err_t err)
   /* The PCB is already freed by lwIP before this callback — only free state. */
   abortUpload(state);
   if (state == s_tx_owner) s_tx_owner = nullptr;
+  if (state == s_upload_owner) s_upload_owner = nullptr;
   if (state) delete state;
 }
 
