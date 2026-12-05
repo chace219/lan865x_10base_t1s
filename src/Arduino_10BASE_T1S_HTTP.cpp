@@ -365,9 +365,33 @@ void Arduino_10BASE_T1S_HTTP::closeConn(struct tcp_pcb *tpcb, ConnState *state)
   tcp_sent(tpcb, nullptr);
   tcp_err (tpcb, nullptr);
   tcp_poll(tpcb, nullptr, 0);
+  abortUpload(state);
   if (state == s_tx_owner) s_tx_owner = nullptr;
   if (state) delete state;
   tcp_close(tpcb);
+}
+
+/* Started and not yet ended: END fires once body_received reaches a known length, or on
+ * the peer's FIN when there is none (which clears upload_started). */
+bool Arduino_10BASE_T1S_HTTP::uploadUnfinished(const ConnState *state)
+{
+  return state && state->upload_mode && state->upload_started && state->upload_handler &&
+         (state->content_length == 0 || state->body_received < state->content_length);
+}
+
+void Arduino_10BASE_T1S_HTTP::abortUpload(ConnState *state)
+{
+  if (!uploadUnfinished(state)) return;
+  Arduino_10BASE_T1S_HTTP::UploadInfo info;
+  info.status        = UPLOAD_FILE_ABORTED;
+  info.buf           = nullptr;
+  info.currentSize   = 0;
+  info.totalSize     = state->body_received;
+  info.contentLength = state->content_length;
+  info.path          = state->path;
+  info.query         = state->query;
+  state->upload_started = false;
+  state->upload_handler(info);
 }
 
 /**************************************************************************************
@@ -395,6 +419,7 @@ err_t Arduino_10BASE_T1S_HTTP::onAccept(void *arg,
   state->upload_started = false;
   state->content_length = 0;
   state->body_received = 0;
+  state->poll_received = UINT32_MAX; /* the first poll only records progress */
   state->upload_handler = nullptr;
 
   /* Set priority lower than the listening PCB to avoid starving new accepts. */
@@ -440,14 +465,12 @@ err_t Arduino_10BASE_T1S_HTTP::onRecv(void *arg,
       if (state->content_length == 0 && state->body_received > 0) {
         /* Upload with unknown Content-Length: treat peer FIN as end of body. */
         info.status = UPLOAD_FILE_END;
+        state->upload_started = false;
         state->upload_handler(info);
         state->server->handleRequest(tpcb, state); /* send OTA result page */
         return ERR_OK; /* closeConn called after browser ACKs our response */
-      } else if (state->body_received < state->content_length) {
-        /* Known length but connection closed early — abort. */
-        info.status = UPLOAD_FILE_ABORTED;
-        state->upload_handler(info);
       }
+      /* Known length but closed early: closeConn() below aborts it. */
     }
     HTTP_TRACE_PRINTLN("[HTTP] Peer closed — closing connection");
     closeConn(tpcb, state);
@@ -697,6 +720,7 @@ void Arduino_10BASE_T1S_HTTP::onError(void *arg, err_t err)
   (void)err;
   ConnState *state = static_cast<ConnState*>(arg);
   /* The PCB is already freed by lwIP before this callback — only free state. */
+  abortUpload(state);
   if (state == s_tx_owner) s_tx_owner = nullptr;
   if (state) delete state;
 }
@@ -710,6 +734,12 @@ err_t Arduino_10BASE_T1S_HTTP::onPoll(void *arg, struct tcp_pcb *tpcb)
     /* Timed out waiting for request data. */
     Serial.println("[HTTP] Poll timeout — closing idle connection");
     closeConn(tpcb, state);
+  } else if (uploadUnfinished(state) && state->body_received == state->poll_received) {
+    /* No byte for a whole poll interval: the client is gone without a FIN or RST. */
+    Serial.println("[HTTP] Upload stalled — closing connection");
+    closeConn(tpcb, state);
+  } else {
+    state->poll_received = state->body_received;
   }
   return ERR_OK;
 }
